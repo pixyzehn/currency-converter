@@ -8,15 +8,18 @@ public struct ReferenceRates: Codable, Hashable, Sendable {
     public let date: String
     private let rates: [CurrencyRate]
 
-    /// Keeps unique currencies in input order, omitting explicit EUR rows and
-    /// every row for a currency that occurs more than once.
+    /// Keeps positive, finite rates in input order. Explicit EUR rows and all
+    /// entries for repeated currency codes are omitted.
     public init(date: String, rates: [CurrencyRate]) {
         self.date = date
         let counts = rates.reduce(into: [String: Int]()) { counts, entry in
             counts[entry.currencyCode, default: 0] += 1
         }
-        self.rates = rates.filter {
-            $0.currencyCode != Self.defaultCurrencyCode && counts[$0.currencyCode] == 1
+        self.rates = rates.filter { entry in
+            entry.currencyCode != Self.defaultCurrencyCode
+                && counts[entry.currencyCode] == 1
+                && entry.rate.isFinite
+                && entry.rate > 0
         }
     }
 
@@ -43,8 +46,7 @@ public struct ReferenceRates: Codable, Hashable, Sendable {
 
         if baseCurrencyCode == Self.defaultCurrencyCode {
             return rates.compactMap { entry in
-                guard CurrencyCodeValidator.isValidCurrencyCode(entry.currencyCode),
-                      entry.rate.isFinite, entry.rate > 0 else {
+                guard CurrencyCodeValidator.isValidCurrencyCode(entry.currencyCode) else {
                     return nil
                 }
                 let converted = amount * entry.rate
@@ -96,10 +98,6 @@ public struct ReferenceRates: Codable, Hashable, Sendable {
         if currencyCode == Self.defaultCurrencyCode {
             return 1
         }
-        guard let rate = rates.first(where: { $0.currencyCode == currencyCode })?.rate,
-              rate.isFinite, rate > 0 else {
-            return nil
-        }
-        return rate
+        return rates.first(where: { $0.currencyCode == currencyCode })?.rate
     }
 }

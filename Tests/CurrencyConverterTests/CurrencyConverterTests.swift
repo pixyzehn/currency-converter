@@ -20,6 +20,24 @@ struct CurrencyConverterTests {
         #expect(referenceRates.rates(baseCurrencyCode: "XXX").count == 0)
     }
 
+    @Test @MainActor func mainActorCanFetchWithStoredConverter() async throws {
+        @MainActor final class RatesModel {
+            let converter: CurrencyConverter
+
+            init(data: Data) {
+                converter = CurrencyConverter(data: data)
+            }
+
+            func refresh() async throws -> ReferenceRates {
+                try await converter.fetch()
+            }
+        }
+
+        let model = RatesModel(data: testXMLData)
+        let snapshot = try await model.refresh()
+        #expect(snapshot.date == "2021-05-07")
+    }
+
     @Test func referenceRatesRate() async throws {
         let converter = CurrencyConverter(data: testXMLData)
         let referenceRates = try await converter.fetch()
@@ -377,6 +395,27 @@ struct CurrencyConverterTests {
         }
     }
 
+    @Test func invalidRatesAreDiscardedBeforeEncoding() throws {
+        let usd = CurrencyRate(currencyCode: "USD", rate: 2)
+        let jpy = CurrencyRate(currencyCode: "JPY", rate: 100)
+        let rows = [
+            usd,
+            CurrencyRate(currencyCode: "GBP", rate: .nan),
+            CurrencyRate(currencyCode: "AUD", rate: .infinity),
+            CurrencyRate(currencyCode: "CAD", rate: -.infinity),
+            CurrencyRate(currencyCode: "CHF", rate: 0),
+            CurrencyRate(currencyCode: "NZD", rate: -1),
+            jpy,
+        ]
+        for snapshot in try initializedAndDecodedSnapshots(rates: rows) {
+            #expect(snapshot == ReferenceRates(date: snapshot.date, rates: [usd, jpy]))
+            let data = try JSONEncoder().encode(snapshot)
+            let restored = try JSONDecoder().decode(ReferenceRates.self, from: data)
+            #expect(restored.rates() == [usd, jpy])
+            #expect(restored.rate(fromCurrencyCode: "USD", toCurrencyCode: "JPY") == 50)
+        }
+    }
+
     @Test func conversionsRejectInvalidStoredRates() throws {
         for invalidRate in [0, -1, Double.nan, .infinity, -.infinity] {
             let referenceRates = ReferenceRates(date: "2021-05-07", rates: [
@@ -416,8 +455,17 @@ struct CurrencyConverterTests {
         }
 
         let stored = StoredSnapshot(date: "2026-12-16", rates: rates)
-        let data = try JSONEncoder().encode(stored)
-        let decoded = try JSONDecoder().decode(ReferenceRates.self, from: data)
+        // Only the input fixture needs a custom strategy for nonfinite numbers.
+        let encoder = JSONEncoder()
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(
+            positiveInfinity: "Infinity", negativeInfinity: "-Infinity", nan: "NaN"
+        )
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "Infinity", negativeInfinity: "-Infinity", nan: "NaN"
+        )
+        let data = try encoder.encode(stored)
+        let decoded = try decoder.decode(ReferenceRates.self, from: data)
         let initialized = ReferenceRates(date: stored.date, rates: rates)
         #expect(initialized == decoded)
         let encoded = try JSONEncoder().encode(decoded)

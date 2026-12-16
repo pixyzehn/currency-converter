@@ -1,7 +1,7 @@
 import Foundation
 
 /// The converter to fetch foreign exchange reference rates.
-public class CurrencyConverter {
+public final class CurrencyConverter: Sendable {
     private let source: ReferenceRatesXMLParser.Source
     private let session: URLSession
 
