@@ -76,6 +76,27 @@ struct CurrencyConverterTests {
         #expect(receivedError != nil)
     }
 
+    @Test func olderCurrencyTablesSupportNewerFeedCurrencies() {
+        let codes = CurrencyCodeValidator.supportedCurrencyCodes(from: ["EUR", "USD", "XTS", "XXX"])
+        #expect(codes == ["EUR", "USD", "SLE", "XCG", "ZWG"])
+    }
+
+    @Test func parserAcceptsNewerFeedCurrencies() async throws {
+        let xml = """
+        <Cube time="2026-12-16">
+            <Cube currency="USD" rate="2"/>
+            <Cube currency="SLE" rate="24"/>
+            <Cube currency="XCG" rate="1.5"/>
+            <Cube currency="ZWG" rate="30"/>
+        </Cube>
+        """
+        let snapshot = try await CurrencyConverter(data: Data(xml.utf8)).fetch()
+        #expect(snapshot.rates().map(\.currencyCode) == ["USD", "SLE", "XCG", "ZWG"])
+        #expect(snapshot.rate(fromCurrencyCode: "SLE", toCurrencyCode: "XCG") == 0.0625)
+        #expect(snapshot.rate(fromCurrencyCode: "USD", toCurrencyCode: "ZWG") == 15)
+        #expect(snapshot.rates(baseCurrencyCode: "XCG").map(\.currencyCode) == ["USD", "SLE", "ZWG", "EUR"])
+    }
+
     @Test func parserRejectsNonExchangeRateCurrencyCodes() async {
         let xmlData = testXMLData(replacing: #"currency="USD""#, with: #"currency="XXX""#)
         let converter = CurrencyConverter(data: xmlData)
@@ -279,6 +300,30 @@ struct CurrencyConverterTests {
         }
     }
 
+    @Test func storedRatesOmitAllEntriesForDuplicateCurrencies() throws {
+        let jpy = CurrencyRate(currencyCode: "JPY", rate: 100)
+        for values in [[2.0, 3.0], [3.0, 2.0], [2.0, 2.0], [0.0, 2.0], [2.0, 3.0, 4.0]] {
+            let rows = values.map { CurrencyRate(currencyCode: "USD", rate: $0) } + [jpy]
+            for snapshot in try initializedAndDecodedSnapshots(rates: rows) {
+                #expect(snapshot.rates() == [jpy])
+                #expect(snapshot.rate(fromCurrencyCode: "EUR", toCurrencyCode: "USD") == nil)
+                #expect(snapshot.rate(fromCurrencyCode: "USD", toCurrencyCode: "JPY") == nil)
+                #expect(snapshot.rates(baseCurrencyCode: "USD").isEmpty)
+                #expect(snapshot.rates(baseCurrencyCode: "JPY") == [CurrencyRate(currencyCode: "EUR", rate: 0.01)])
+            }
+        }
+    }
+
+    @Test func storedRatesKeepEURImplicit() throws {
+        let usd = CurrencyRate(currencyCode: "USD", rate: 2)
+        let rows = [CurrencyRate(currencyCode: "EUR", rate: 5), usd]
+        for snapshot in try initializedAndDecodedSnapshots(rates: rows) {
+            #expect(snapshot.rates() == [usd])
+            #expect(snapshot.rate(amount: 100, fromCurrencyCode: "EUR", toCurrencyCode: "EUR") == 100)
+            #expect(snapshot.rates(amount: 100, baseCurrencyCode: "USD") == [CurrencyRate(currencyCode: "EUR", rate: 50)])
+        }
+    }
+
     @Test func conversionsRejectInvalidStoredRates() throws {
         for invalidRate in [0, -1, Double.nan, .infinity, -.infinity] {
             let referenceRates = ReferenceRates(date: "2021-05-07", rates: [
@@ -308,6 +353,24 @@ struct CurrencyConverterTests {
             #expect(referenceRates.rate(amount: amount, fromCurrencyCode: "EUR", toCurrencyCode: "USD") == amount * 2)
             #expect(referenceRates.rate(amount: amount, fromCurrencyCode: "USD", toCurrencyCode: "USD") == amount)
         }
+    }
+
+    private func initializedAndDecodedSnapshots(rates: [CurrencyRate]) throws -> [ReferenceRates] {
+        // Encode the raw rows so the initializer can't sanitize the decoder's input.
+        struct StoredSnapshot: Codable, Equatable {
+            let date: String
+            let rates: [CurrencyRate]
+        }
+
+        let stored = StoredSnapshot(date: "2026-12-16", rates: rates)
+        let data = try JSONEncoder().encode(stored)
+        let decoded = try JSONDecoder().decode(ReferenceRates.self, from: data)
+        let initialized = ReferenceRates(date: stored.date, rates: rates)
+        #expect(initialized == decoded)
+        let encoded = try JSONEncoder().encode(decoded)
+        let saved = try JSONDecoder().decode(StoredSnapshot.self, from: encoded)
+        #expect(saved == StoredSnapshot(date: stored.date, rates: decoded.rates()))
+        return [initialized, decoded]
     }
 
     private var testXMLData: Data {

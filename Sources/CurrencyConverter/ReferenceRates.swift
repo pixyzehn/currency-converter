@@ -6,11 +6,27 @@ public struct ReferenceRates: Codable, Hashable, Sendable {
 
     /// The date string, e.g. 2021-05-13.
     public let date: String
-    var rates: [CurrencyRate]
+    private let rates: [CurrencyRate]
 
+    /// Keeps unique currencies in input order, omitting explicit EUR rows and
+    /// every row for a currency that occurs more than once.
     public init(date: String, rates: [CurrencyRate]) {
         self.date = date
-        self.rates = rates
+        let counts = rates.reduce(into: [String: Int]()) { counts, entry in
+            counts[entry.currencyCode, default: 0] += 1
+        }
+        self.rates = rates.filter {
+            $0.currencyCode != Self.defaultCurrencyCode && counts[$0.currencyCode] == 1
+        }
+    }
+
+    /// Applies the same currency rules to stored snapshots as to directly supplied rates.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            date: container.decode(String.self, forKey: .date),
+            rates: container.decode([CurrencyRate].self, forKey: .rates)
+        )
     }
 
     /// Returns array of currency rates from the given parameters.

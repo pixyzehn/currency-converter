@@ -1,24 +1,20 @@
 import Foundation
 
 enum CurrencyCodeValidator {
-    private static let unsupportedCurrencyCodes: Set<String> = [
-        "XTS",
-        "XXX",
-    ]
-
     static func isValidCurrencyCode(_ currencyCode: String) -> Bool {
-        guard isoCurrencyCodes.contains(currencyCode) else {
-            return false
-        }
-
-        return !unsupportedCurrencyCodes.contains(currencyCode)
+        supportedCodes.contains(currencyCode)
     }
 
-    private static let isoCurrencyCodes: Set<String> = {
+    static func supportedCurrencyCodes(from isoCurrencyCodes: Set<String>) -> Set<String> {
+        // Older systems omit these codes from their ISO tables, but the feed uses them.
+        isoCurrencyCodes.union(["SLE", "XCG", "ZWG"]).subtracting(["XTS", "XXX"])
+    }
+
+    private static let supportedCodes: Set<String> = {
         if #available(iOS 16, macOS 13, *) {
-            return Set(Locale.Currency.isoCurrencies.map(\.identifier))
+            return supportedCurrencyCodes(from: Set(Locale.Currency.isoCurrencies.map(\.identifier)))
         } else {
-            return Set(Locale.isoCurrencyCodes)
+            return supportedCurrencyCodes(from: Set(Locale.isoCurrencyCodes))
         }
     }()
 }
