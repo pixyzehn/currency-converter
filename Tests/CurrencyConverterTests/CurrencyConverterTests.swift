@@ -218,10 +218,14 @@ struct CurrencyConverterTests {
         }
     }
 
-    @Test func networkFetchReturnsBeforeResponse() async throws {
+    private func makeRateSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [RateURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        return URLSession(configuration: configuration)
+    }
+
+    @Test func networkFetchReturnsBeforeResponse() async throws {
+        let session = makeRateSession()
         defer { session.invalidateAndCancel() }
         let converter = CurrencyConverter(contentsOf: URL(string: "https://rates.invalid/success")!, session: session)
         let returned = DispatchSemaphore(value: 0)
@@ -237,12 +241,61 @@ struct CurrencyConverterTests {
         #expect(rates.rate(fromCurrencyCode: "EUR", toCurrencyCode: "USD") == 2)
     }
 
-    @Test func networkFetchRejectsHTTPAndTransportErrors() async {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [RateURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+    @Test func asyncNetworkFetchParsesResponse() async throws {
+        let session = makeRateSession()
         defer { session.invalidateAndCancel() }
-        for path in ["http-error", "transport-error"] {
+        let converter = CurrencyConverter(contentsOf: URL(string: "https://rates.invalid/success")!, session: session)
+        let rates = try await converter.fetch()
+        #expect(rates.rate(fromCurrencyCode: "EUR", toCurrencyCode: "USD") == 2)
+    }
+
+    @Test func cancelledFetchSkipsNetworkRequest() async {
+        let session = makeRateSession()
+        defer { session.invalidateAndCancel() }
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            let url = URL(string: "https://rates.invalid/unexpected")!
+            return try await CurrencyConverter(contentsOf: url, session: session).fetch()
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(await waitForSignal(RateURLProtocol.unexpectedRequest, timeout: .now()) == false)
+    }
+
+    @Test func cancelledFetchSkipsParsing() async {
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await CurrencyConverter(data: Data()).fetch()
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
+    @Test func cancellingFetchStopsInFlightRequest() async throws {
+        let session = makeRateSession()
+        defer { session.invalidateAndCancel() }
+        let task = Task {
+            let url = URL(string: "https://rates.invalid/pending")!
+            return try await CurrencyConverter(contentsOf: url, session: session).fetch()
+        }
+
+        try #require(await waitForSignal(RateURLProtocol.started))
+        task.cancel()
+        try #require(await waitForSignal(RateURLProtocol.stopped))
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
+    private func waitForSignal(_ signal: DispatchSemaphore, timeout: DispatchTime = .now() + 2) async -> Bool {
+        // Bound the wait without blocking a Swift concurrency worker.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: signal.wait(timeout: timeout) == .success)
+            }
+        }
+    }
+
+    @Test func networkFetchRejectsHTTPAndTransportErrors() async {
+        let session = makeRateSession()
+        defer { session.invalidateAndCancel() }
+        for path in ["http-error", "transport-error", "transport-cancelled"] {
             let converter = CurrencyConverter(contentsOf: URL(string: "https://rates.invalid/" + path)!, session: session)
             await #expect(throws: XMLParserError.self) {
                 try await converter.fetch()
@@ -430,13 +483,25 @@ struct CurrencyConverterTests {
 }
 
 private final class RateURLProtocol: URLProtocol, @unchecked Sendable {
+    static let unexpectedRequest = DispatchSemaphore(value: 0)
+    static let started = DispatchSemaphore(value: 0)
+    static let stopped = DispatchSemaphore(value: 0)
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
         guard let url = request.url else { return }
-        if url.path == "/transport-error" {
-            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+        if url.path == "/pending" {
+            Self.started.signal()
+            return
+        }
+        if url.path == "/unexpected" {
+            Self.unexpectedRequest.signal()
+        }
+        if url.path == "/transport-error" || url.path == "/transport-cancelled" {
+            let code: URLError.Code = url.path == "/transport-cancelled" ? .cancelled : .notConnectedToInternet
+            client?.urlProtocol(self, didFailWithError: URLError(code))
             return
         }
         let response = HTTPURLResponse(
@@ -451,5 +516,9 @@ private final class RateURLProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        if request.url?.path == "/pending" {
+            Self.stopped.signal()
+        }
+    }
 }
