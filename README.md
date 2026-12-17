@@ -20,4 +20,4 @@ Cancelling the task awaiting `fetch()` cancels any active network request and th
 
 The completion-based API requires a `@Sendable` closure and delivers network results on the URLSession delegate queue. Dispatch UI updates to the main actor. Fetches initialized with `Data` invoke completion synchronously. Both APIs report HTTP errors and transport failures as `XMLParserError`.
 
-Conversions return `nil` for nonfinite amounts, missing rates, and arithmetic that produces a nonfinite result. Lists omit invalid conversions and return an empty array for nonfinite amounts. Finite zero and negative amounts remain supported.
+Conversions return `nil` for nonfinite amounts, missing rates, and results that overflow `Double` or round a nonzero amount to zero. Lists omit invalid conversions and return an empty array for nonfinite amounts. Zero and negative amounts remain supported.

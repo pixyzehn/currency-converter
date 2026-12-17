@@ -433,6 +433,53 @@ struct CurrencyConverterTests {
         #expect(decoded.rate(fromCurrencyCode: "USD", toCurrencyCode: "EUR") == nil)
     }
 
+    @Test func conversionsRecoverFromOverflowingRateRatios() {
+        let tiny = 1e-310
+        let snapshot = ReferenceRates(date: "2026-12-16", rates: [
+            CurrencyRate(currencyCode: "USD", rate: tiny),
+            CurrencyRate(currencyCode: "JPY", rate: 1e200),
+        ])
+        for scale in [0.0, 1.0, -2.0] {
+            let amount = scale * tiny
+            #expect(snapshot.rate(amount: amount, fromCurrencyCode: "USD", toCurrencyCode: "EUR") == scale)
+            #expect(snapshot.rate(amount: amount, fromCurrencyCode: "USD", toCurrencyCode: "JPY") == scale * 1e200)
+            #expect(snapshot.rates(amount: amount, baseCurrencyCode: "USD") == [
+                CurrencyRate(currencyCode: "JPY", rate: scale * 1e200),
+                CurrencyRate(currencyCode: "EUR", rate: scale),
+            ])
+        }
+    }
+
+    @Test func conversionsRecoverFromUnderflowingRateRatios() {
+        let snapshot = ReferenceRates(date: "2026-12-16", rates: [
+            CurrencyRate(currencyCode: "USD", rate: 1e200),
+            CurrencyRate(currencyCode: "JPY", rate: 1e-200),
+        ])
+        for amount in [1e200, -1e200] {
+            let expected = amount > 0 ? 1e-200 : -1e-200
+            #expect(snapshot.rate(amount: amount, fromCurrencyCode: "USD", toCurrencyCode: "JPY") == expected)
+            let list = snapshot.rates(amount: amount, baseCurrencyCode: "USD")
+            #expect(list.first(where: { $0.currencyCode == "JPY" })?.rate == expected)
+        }
+    }
+
+    @Test func conversionsPreserveSubnormalResultsAndOmitUnrepresentableOnes() {
+        let least = Double.leastNonzeroMagnitude
+        let snapshot = ReferenceRates(date: "2026-12-16", rates: [
+            CurrencyRate(currencyCode: "USD", rate: 2),
+            CurrencyRate(currencyCode: "JPY", rate: least),
+            CurrencyRate(currencyCode: "GBP", rate: 3 * least),
+        ])
+        #expect(snapshot.rate(amount: 2, fromCurrencyCode: "USD", toCurrencyCode: "JPY") == least)
+        #expect(snapshot.rate(amount: 2, fromCurrencyCode: "USD", toCurrencyCode: "GBP") == 3 * least)
+        #expect(snapshot.rate(amount: 0.25, fromCurrencyCode: "EUR", toCurrencyCode: "JPY") == nil)
+        #expect(snapshot.rates(amount: 0.25).map(\.currencyCode) == ["USD", "GBP"])
+        #expect(snapshot.rate(fromCurrencyCode: "USD", toCurrencyCode: "JPY") == nil)
+        #expect(snapshot.rates(baseCurrencyCode: "USD").map(\.currencyCode) == ["GBP", "EUR"])
+        #expect(snapshot.rate(fromCurrencyCode: "JPY", toCurrencyCode: "USD") == nil)
+        #expect(snapshot.rates(baseCurrencyCode: "JPY") == [CurrencyRate(currencyCode: "GBP", rate: 3)])
+    }
+
     @Test func conversionsRejectOverflowAndPreserveFiniteAmounts() {
         let referenceRates = ReferenceRates(date: "2021-05-07", rates: [
             CurrencyRate(currencyCode: "USD", rate: 2),

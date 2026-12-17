@@ -33,7 +33,8 @@ public struct ReferenceRates: Codable, Hashable, Sendable {
     }
 
     /// Returns array of currency rates from the given parameters.
-    /// Invalid rates and nonfinite results are omitted; nonfinite amounts return an empty array.
+    /// Omits invalid rates and results outside the range of `Double`.
+    /// Nonfinite amounts return an empty array.
     ///
     /// - Parameters:
     ///     - amount: The amount of the currency. The default is 1.
@@ -46,11 +47,10 @@ public struct ReferenceRates: Codable, Hashable, Sendable {
 
         if baseCurrencyCode == Self.defaultCurrencyCode {
             return rates.compactMap { entry in
-                guard CurrencyCodeValidator.isValidCurrencyCode(entry.currencyCode) else {
+                guard CurrencyCodeValidator.isValidCurrencyCode(entry.currencyCode),
+                      let converted = Self.convert(amount, fromRate: 1, toRate: entry.rate) else {
                     return nil
                 }
-                let converted = amount * entry.rate
-                guard converted.isFinite else { return nil }
                 return CurrencyRate(currencyCode: entry.currencyCode, rate: converted)
             }
         }
@@ -69,7 +69,7 @@ public struct ReferenceRates: Codable, Hashable, Sendable {
     }
 
     /// Returns the rate from the given parameters.
-    /// Returns nil for nonfinite amounts, invalid rates, or nonfinite results.
+    /// Returns nil for nonfinite amounts, invalid rates, overflow, or a nonzero result that rounds to zero.
     ///
     /// - Parameters:
     ///     - amount: The amount of the currency. The default is 1.
@@ -90,8 +90,22 @@ public struct ReferenceRates: Codable, Hashable, Sendable {
               let toRate = referenceRate(for: toCurrencyCode) else {
             return nil
         }
-        let converted = amount * (toRate / fromRate)
-        return converted.isFinite ? converted : nil
+        return Self.convert(amount, fromRate: fromRate, toRate: toRate)
+    }
+
+    private static func convert(_ amount: Double, fromRate: Double, toRate: Double) -> Double? {
+        guard !amount.isZero else { return amount }
+
+        let ratio = toRate / fromRate
+        var converted = amount * ratio
+        if fromRate != 1 && (!ratio.isNormal || !converted.isNormal) {
+            // An extreme ratio can overflow or lose precision before the amount scales it.
+            // Keep the arithmetic near 1 and apply the combined power of two only once.
+            let significand = (amount.significand / fromRate.significand) * toRate.significand
+            let exponent = amount.exponent - fromRate.exponent + toRate.exponent
+            converted = Double(sign: amount.sign, exponent: exponent, significand: significand)
+        }
+        return converted.isFinite && !converted.isZero ? converted : nil
     }
 
     private func referenceRate(for currencyCode: String) -> Double? {
